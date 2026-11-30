@@ -1,0 +1,57 @@
+digraph TwoTierPipeline {
+    graph [
+        rankdir=LR,
+        bgcolor="#0D1117",
+        fontname="Helvetica",
+        fontsize=14,
+        fontcolor="#E6EDF3",
+        pad="0.4",
+        nodesep="0.4",
+        ranksep="0.5",
+        label="SPIDEX — Two-Tier Adaptive HTML Tokenization Pipeline",
+        labelloc=t
+    ];
+    node [
+        shape=box,
+        style="rounded,filled",
+        fontname="Helvetica",
+        fontsize=11,
+        fontcolor="#E6EDF3",
+        color="#30363D",
+        penwidth=1.4,
+        margin="0.14,0.09"
+    ];
+    edge [
+        color="#58A6FF",
+        fontname="Helvetica",
+        fontsize=9,
+        fontcolor="#8B949E",
+        arrowsize=0.8
+    ];
+
+    resp [label="HTTP 200 Response\n(Body capped at 10 MB)", fillcolor="#161B22", color="#00ADD8"];
+    pdfCheck [label="Direct PDF?\nContent-Type or %PDF-", shape=diamond, fillcolor="#1C2128", color="#FFA657"];
+    directSave [label="Immediate Stream Save\n(Bypass HTML Parser)", fillcolor="#2D1F0E", color="#D29922"];
+    coord [label="TokenizerCoordinator.Decide()\nSize & URL Heuristics", shape=diamond, fillcolor="#1C2128", color="#A371F7"];
+
+    fast [label="FAST PATH\nZero-DOM Byte Scanner\n• Matches whitespace-prefixed href=\n• Skips data-href= false positives\n• Skips #, javascript:, mailto:, tel:\n• Target: < 50 µs / page", fillcolor="#0F291E", color="#3FB950"];
+
+    slow [label="SLOW PATH\nStructured Tag & Metadata Analyzer\n• Scans <a>, <area>, <embed>,\n  <iframe>, <object>, <link>\n• Extracts <title> & Link Density\n• Captures embedded documents", fillcolor="#1B2338", color="#58A6FF"];
+
+    resolve [label="Resolve & Clean\n• ResolveReference(baseURL)\n• Strip #fragment\n• Per-Page Deduplication", fillcolor="#1C2128", color="#79C0FF"];
+
+    split [label="Document Extension\nMatch? (.pdf, etc.)", shape=diamond, fillcolor="#1C2128", color="#F0883E"];
+    docQ [label="Download Manager\nPer-NIC Queue", fillcolor="#2D1F0E", color="#D29922"];
+    pageQ [label="Bloom Filter ->\nCrawl Queue (depth+1)", fillcolor="#0F291E", color="#3FB950"];
+
+    resp -> pdfCheck;
+    pdfCheck -> directSave [label="Yes", color="#D29922"];
+    pdfCheck -> coord [label="HTML", color="#58A6FF"];
+    coord -> fast [label="<100 KB or\n/sitemap /index /archive\nshallow path", color="#3FB950"];
+    coord -> slow [label=">500 KB or\n/paper /publication\n/research or ?query", color="#58A6FF"];
+    fast -> resolve;
+    slow -> resolve;
+    resolve -> split;
+    split -> docQ [label="Yes", color="#D29922"];
+    split -> pageQ [label="No (in-scope)", color="#3FB950"];
+}

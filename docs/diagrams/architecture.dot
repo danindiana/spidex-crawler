@@ -1,0 +1,97 @@
+digraph SpidexArchitecture {
+    graph [
+        rankdir=TB,
+        bgcolor="#0D1117",
+        fontname="Helvetica",
+        fontsize=14,
+        fontcolor="#E6EDF3",
+        pad="0.4",
+        nodesep="0.45",
+        ranksep="0.55",
+        label="SPIDEX — Monolithic Crawler Architecture",
+        labelloc=t
+    ];
+    node [
+        shape=box,
+        style="rounded,filled",
+        fontname="Helvetica",
+        fontsize=11,
+        fontcolor="#E6EDF3",
+        color="#30363D",
+        penwidth=1.4,
+        margin="0.16,0.10"
+    ];
+    edge [
+        color="#58A6FF",
+        fontname="Helvetica",
+        fontsize=9,
+        fontcolor="#8B949E",
+        arrowsize=0.8
+    ];
+
+    cli [label="CLI / Interactive Entrypoint\nFlags, Config Validation, Signal Handler", fillcolor="#161B22", color="#00ADD8"];
+
+    subgraph cluster_dedup {
+        label="Probabilistic URL Frontier & Scope";
+        fontcolor="#79C0FF";
+        color="#1F6FEB";
+        style="rounded,dashed";
+        bloom [label="BloomFilter\nDouble-Hash FNV-1a/FNV-1\nO(1) Thread-Safe Dedup", fillcolor="#1C2128"];
+        hll [label="HyperLogLog (p=14)\n16 KB Sketch\nCardinality Estimation", fillcolor="#1C2128"];
+        scope [label="Scope & Politeness\nDomain / Subdomain / Regex\nrobots.txt Cache + TokenBucket", fillcolor="#1C2128"];
+    }
+
+    subgraph cluster_crawl {
+        label="Crawl Engine & Two-Tier Parser";
+        fontcolor="#7EE787";
+        color="#238636";
+        style="rounded,dashed";
+        crawlQ [label="Bounded Crawl Queue\n(Non-Blocking, Deadlock-Free)", fillcolor="#1C2128"];
+        crawlW [label="Crawl Worker Pool\n(N Concurrent Fetchers)", fillcolor="#1C2128"];
+        tok [label="Two-Tier Adaptive Tokenizer\nFastPath Byte Scanner (<50µs)\nSlowPath Structured Analyzer", fillcolor="#1C2128"];
+        headProbe [label="Optional Cached HEAD Probe\n(Extensionless PDF Detection)", fillcolor="#1C2128"];
+    }
+
+    subgraph cluster_dl {
+        label="Multi-NIC Download & Content Dedup Engine";
+        fontcolor="#FFA657";
+        color="#D29922";
+        style="rounded,dashed";
+        nicMgr [label="Multi-NIC NetworkManager\nLocalAddr Binding & Client Pool\nRound-Robin Dispatch", fillcolor="#1C2128"];
+        dlQ [label="Per-NIC Queues +\nPriority Retry Queue", fillcolor="#1C2128"];
+        dlW [label="Auto-Scaled Download Workers\n(256 KB sync.Pool Buffers)", fillcolor="#1C2128"];
+        stream [label="Single-Pass Stream Pipeline\nTempFile + SHA-256 + %PDF- Check\nAtomic Collision-Safe Rename", fillcolor="#1C2128"];
+    }
+
+    subgraph cluster_obs {
+        label="Control Plane & Observability";
+        fontcolor="#D2A8FF";
+        color="#8957E5";
+        style="rounded,dashed";
+        scaler [label="Dynamic Auto-Scaler\nQueue Pressure + Goroutine Cap", fillcolor="#1C2128"];
+        watchdog [label="Goroutine Watchdog\nGC Trigger & Emergency Stop", fillcolor="#1C2128"];
+        telemetry [label="Live Telemetry & Buffered Logs\n64 KB bufio.Writer (Visited + DL)", fillcolor="#1C2128"];
+    }
+
+    disk [label="Local Storage\nDeduplicated Documents + Logs", shape=cylinder, fillcolor="#161B22", color="#3FB950"];
+
+    cli -> scope [label="seed URL"];
+    scope -> bloom [label="canonical URL"];
+    bloom -> hll [label="unique URL"];
+    bloom -> crawlQ [label="new page"];
+    crawlQ -> crawlW;
+    crawlW -> nicMgr [label="HTTP GET\n(429/5xx retry)"];
+    crawlW -> tok [label="HTML body"];
+    tok -> scope [label="discovered links"];
+    tok -> headProbe [label="optional probe", style=dashed];
+    headProbe -> dlQ [label="PDF header"];
+    tok -> dlQ [label="document URLs"];
+    dlQ -> dlW;
+    dlW -> nicMgr [label="per-NIC GET"];
+    dlW -> stream [label="stream body"];
+    stream -> disk [label="atomic rename"];
+
+    scaler -> dlW [label="spawn workers", color="#D2A8FF", style=dashed];
+    watchdog -> cli [label="cancel ctx", color="#F85149", style=dashed];
+    telemetry -> disk [label="periodic flush", color="#D2A8FF"];
+}

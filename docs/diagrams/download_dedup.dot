@@ -1,0 +1,50 @@
+digraph DownloadDedupPipeline {
+    graph [
+        rankdir=TB,
+        bgcolor="#0D1117",
+        fontname="Helvetica",
+        fontsize=14,
+        fontcolor="#E6EDF3",
+        pad="0.4",
+        nodesep="0.4",
+        ranksep="0.45",
+        label="SPIDEX — Single-Pass Download, PDF Validation & SHA-256 Deduplication",
+        labelloc=t
+    ];
+    node [
+        shape=box,
+        style="rounded,filled",
+        fontname="Helvetica",
+        fontsize=11,
+        fontcolor="#E6EDF3",
+        color="#30363D",
+        penwidth=1.4,
+        margin="0.14,0.09"
+    ];
+    edge [
+        color="#58A6FF",
+        fontname="Helvetica",
+        fontsize=9,
+        fontcolor="#8B949E",
+        arrowsize=0.8
+    ];
+
+    enqueue [label="enqueueDownload(url)\nAtomic dlPending/dlDone Check", fillcolor="#161B22", color="#00ADD8"];
+    nic [label="Multi-NIC Round-Robin Dispatch\nSelect Interface Queue & Bound HTTP Client", fillcolor="#1C2128", color="#58A6FF"];
+    fetch [label="HTTP GET (TokenBucket + Context Timeout)\nRetry 429 (Retry-After) & 5xx with Backoff", fillcolor="#1C2128", color="#58A6FF"];
+    peek [label="Peek First 512 Bytes (bufio.Reader)\nVerify %PDF- Magic Bytes & Reject HTML Pages", shape=diamond, fillcolor="#1C2128", color="#FFA657"];
+    invalid [label="Discard & Clean Temp\nDLInvalid++", fillcolor="#3B1519", color="#F85149"];
+    stream [label="Single-Pass Streaming Copy\nio.CopyBuffer(io.MultiWriter(tmpFile, sha256), body, poolBuf)\n256 KB sync.Pool Buffer + Content-Length Check", fillcolor="#1B2338", color="#79C0FF"];
+    hashCheck [label="SHA-256 Digest\nAlready in fileHashes?", shape=diamond, fillcolor="#1C2128", color="#D2A8FF"];
+    dup [label="Remove Temp File\nDLDuplicates++ | Mark Complete", fillcolor="#2A1E38", color="#A371F7"];
+    sanitize [label="Pick & Sanitize Filename\nRFC 5987 Content-Disposition -> URL Basename\nStrip ../ and Illegal Chars", fillcolor="#1C2128", color="#3FB950"];
+    rename [label="Atomic Collision-Safe Move\nallocateAndMove() -> os.Rename(tmp, dest)\nAppend to Buffered Download Log", fillcolor="#0F291E", color="#3FB950"];
+
+    enqueue -> nic -> fetch -> peek;
+    peek -> invalid [label="HTML / No %PDF-", color="#F85149"];
+    peek -> stream [label="Valid PDF / Doc", color="#3FB950"];
+    stream -> hashCheck [label="SHA-256 ready"];
+    hashCheck -> dup [label="Duplicate", color="#A371F7"];
+    hashCheck -> sanitize [label="Unique", color="#3FB950"];
+    sanitize -> rename;
+}

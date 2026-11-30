@@ -1,0 +1,67 @@
+digraph ConcurrencyLifecycle {
+    graph [
+        rankdir=LR,
+        bgcolor="#0D1117",
+        fontname="Helvetica",
+        fontsize=14,
+        fontcolor="#E6EDF3",
+        pad="0.4",
+        nodesep="0.45",
+        ranksep="0.5",
+        label="SPIDEX — Concurrency Model, Auto-Scaling & Graceful Shutdown",
+        labelloc=t
+    ];
+    node [
+        shape=box,
+        style="rounded,filled",
+        fontname="Helvetica",
+        fontsize=11,
+        fontcolor="#E6EDF3",
+        color="#30363D",
+        penwidth=1.4,
+        margin="0.14,0.09"
+    ];
+    edge [
+        color="#58A6FF",
+        fontname="Helvetica",
+        fontsize=9,
+        fontcolor="#8B949E",
+        arrowsize=0.8
+    ];
+
+    subgraph cluster_triggers {
+        label="Termination Triggers";
+        fontcolor="#FF7B72";
+        color="#F85149";
+        style="rounded,dashed";
+        workDone [label="crawlWorkWg == 0\n&& dlWorkWg == 0", fillcolor="#0F291E", color="#3FB950"];
+        sig [label="SIGINT / SIGTERM\nOS Signal", fillcolor="#3B1519", color="#F85149"];
+        wd [label="Goroutine Watchdog\n> 2x MaxGoroutines or\n5x Sustained High", fillcolor="#3B1519", color="#F85149"];
+    }
+
+    stop [label="s.Stop()\nsync.Once -> cancel(ctx)\n(Never Closes Active Channels)", fillcolor="#161B22", color="#FFA657"];
+
+    subgraph cluster_pools {
+        label="Synchronized Goroutine Groups";
+        fontcolor="#79C0FF";
+        color="#1F6FEB";
+        style="rounded,dashed";
+        cw [label="Crawl Workers\n(workersWg)\nDrain & Exit on ctx.Done", fillcolor="#1C2128"];
+        dw [label="Download Workers\n(workersWg + Peak CAS)\nExit on ctx.Done", fillcolor="#1C2128"];
+        bg [label="Background Monitors (bgWg)\n• autoScaler()\n• goroutineWatchdog()\n• statusReporter()\n• signalListener()", fillcolor="#1C2128"];
+    }
+
+    cleanup [label="Deterministic Teardown\n1. workersWg.Wait()\n2. bgWg.Wait()\n3. Flush & Close BufferedLogs\n4. CloseIdleConnections()\n5. PrintSummary()", fillcolor="#0F291E", color="#3FB950"];
+
+    workDone -> stop [color="#3FB950"];
+    sig -> stop [color="#F85149"];
+    wd -> stop [color="#F85149"];
+
+    stop -> cw [label="ctx.Done()"];
+    stop -> dw [label="ctx.Done()"];
+    stop -> bg [label="ctx.Done()"];
+
+    cw -> cleanup;
+    dw -> cleanup;
+    bg -> cleanup;
+}

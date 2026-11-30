@@ -1,0 +1,11 @@
+# Binaries & release artifacts
+spidex
+spidex.exe
+dist/
+
+# Runtime outputs
+downloads/
+logs/
+*.log
+*.prof
+*.tmp
