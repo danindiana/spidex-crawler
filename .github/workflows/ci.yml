@@ -37,3 +37,19 @@ jobs:
           GOOS=linux   GOARCH=arm64 go build -o /dev/null .
           GOOS=darwin  GOARCH=arm64 go build -o /dev/null .
           GOOS=windows GOARCH=amd64 go build -o /dev/null .
+
+  rust-tui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Ratatui TUI
+        run: cargo test --verbose
+
+      - name: Build Ratatui TUI (release)
+        run: cargo build --release

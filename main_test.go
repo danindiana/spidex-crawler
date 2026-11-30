@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -255,5 +257,72 @@ func TestTokenBucketCancel(t *testing.T) {
 	defer cancel()
 	if err := tb.Wait(ctx); err == nil {
 		t.Fatal("expected context deadline exceeded waiting for second token")
+	}
+}
+
+func TestJSONStreamAndControl(t *testing.T) {
+	pdf := []byte("%PDF-1.4\n%stream test\n%%EOF\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><body><a href="/sample.pdf">Sample</a></body></html>`))
+		case "/sample.pdf":
+			w.Header().Set("Content-Type", "application/pdf")
+			_, _ = w.Write(pdf)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := DefaultConfig()
+	cfg.StartURL = srv.URL
+	cfg.OutputDir = t.TempDir()
+	cfg.EnableLogs = false
+	cfg.JSONStream = true
+	cfg.StatusInterval = 50 * time.Millisecond
+	cfg.RequestsPerSec = 0
+	cfg.PoliteDelay = 0
+	cfg.RandomJitter = 0
+
+	spidex, err := NewSpidex(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spidex.Close()
+
+	var out bytes.Buffer
+	spidex.eventOut = &out
+	spidex.controlIn = strings.NewReader("")
+
+	// Verify pause/resume/scale control command handling directly
+	spidex.handleControlCommand("pause")
+	if !spidex.paused.Load() {
+		t.Fatal("expected paused=true after pause command")
+	}
+	spidex.handleControlCommand("resume")
+	if spidex.paused.Load() {
+		t.Fatal("expected paused=false after resume command")
+	}
+
+	spidex.PrintBanner()
+	if err := spidex.Run(); err != nil {
+		t.Fatal(err)
+	}
+	spidex.PrintSummary()
+
+	seenTypes := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var ev StreamEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("invalid NDJSON line %q: %v", line, err)
+		}
+		seenTypes[ev.Type] = true
+	}
+	for _, required := range []string{"banner", "download", "summary", "control"} {
+		if !seenTypes[required] {
+			t.Errorf("expected NDJSON event type %q, saw %+v", required, seenTypes)
+		}
 	}
 }

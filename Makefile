@@ -4,12 +4,19 @@ COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.Commit=$(COMMIT) -X main.BuildDate=$(BUILD_DATE)
 
-.PHONY: all build test race vet fmt diagrams release clean
+.PHONY: all build test race vet fmt tui tui-test diagrams release clean
 
-all: vet race build
+all: vet race build tui-test tui
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BINARY) .
+
+tui:
+	cd tui && cargo build --release
+	cp tui/target/release/spidex-tui ./spidex-tui
+
+tui-test:
+	cd tui && cargo test
 
 test:
 	go test -v ./...
@@ -22,6 +29,7 @@ vet:
 
 fmt:
 	gofmt -w .
+	cd tui && cargo fmt
 
 diagrams:
 	for f in docs/diagrams/*.dot; do \
@@ -36,7 +44,9 @@ release:
 	GOOS=darwin  GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/$(BINARY)-darwin-amd64 .
 	GOOS=darwin  GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/$(BINARY)-darwin-arm64 .
 	GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/$(BINARY)-windows-amd64.exe .
-	cd dist && sha256sum $(BINARY)-* > checksums.txt
+	cd tui && cargo build --release
+	cp tui/target/release/spidex-tui dist/spidex-tui-linux-amd64
+	cd dist && sha256sum spidex-* > checksums.txt
 
 clean:
-	rm -rf $(BINARY) dist downloads logs
+	rm -rf $(BINARY) spidex-tui dist downloads logs tui/target

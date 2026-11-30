@@ -12,8 +12,11 @@
   <a href="https://go.dev/">
     <img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.24+">
   </a>
+  <a href="https://ratatui.rs/">
+    <img src="https://img.shields.io/badge/TUI-Ratatui%20(Rust)-F59E0B?style=flat-square&logo=rust&logoColor=white" alt="Ratatui TUI">
+  </a>
   <a href="https://github.com/danindiana/spidex-crawler">
-    <img src="https://img.shields.io/badge/Dependencies-0%20External%20(Stdlib%20Only)-3FB950?style=flat-square" alt="Zero Dependencies">
+    <img src="https://img.shields.io/badge/Core%20Dependencies-0%20External%20(Stdlib%20Only)-3FB950?style=flat-square" alt="Zero Dependencies">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="MIT License">
@@ -38,6 +41,7 @@ It combines **multi-NIC network interface binding**, **two-tier adaptive HTML to
 - [Two-Tier Adaptive HTML Tokenization](#two-tier-adaptive-html-tokenization)
 - [Single-Pass Download & SHA-256 Deduplication Pipeline](#single-pass-download--sha-256-deduplication-pipeline)
 - [Concurrency Model, Auto-Scaling & Graceful Shutdown](#concurrency-model-auto-scaling--graceful-shutdown)
+- [Interactive Ratatui TUI (`spidex-tui`)](#interactive-ratatui-tui-spidex-tui)
 - [Installation](#installation)
 - [Quick Start & Usage Examples](#quick-start--usage-examples)
 - [CLI Flag Reference](#cli-flag-reference)
@@ -122,6 +126,49 @@ SPIDEX eliminates common high-concurrency failure modes (channel-close panics, w
 </p>
 
 > Diagram sources & raster exports: [`concurrency_lifecycle.dot`](docs/diagrams/concurrency_lifecycle.dot) · [`concurrency_lifecycle.svg`](docs/diagrams/concurrency_lifecycle.svg) · [`concurrency_lifecycle.png`](docs/diagrams/concurrency_lifecycle.png)
+
+---
+
+## Interactive Ratatui TUI (`spidex-tui`)
+
+SPIDEX includes a full-featured terminal dashboard in [`tui/`](tui/) built with **[Ratatui](https://ratatui.rs/)** (Rust + Crossterm). Rather than compromising the Go crawler's zero-dependency monolith, `spidex-tui` communicates with `spidex -json-stream` over a clean bidirectional stdio pipe:
+
+- **NDJSON Telemetry Stream (`stdout`)**: `spidex` emits 4 Hz structured JSON snapshots (`status`), startup metadata (`banner`), real-time document events (`download`, `duplicate`, `invalid`, `scale`, `control`), and a final `summary`.
+- **Live Control Channel (`stdin`)**: `spidex-tui` sends live commands (`pause`, `resume`, `scale +4`, `stop`) directly to the running Go engine without restarting the crawl.
+
+<p align="center">
+  <img src="docs/diagrams/tui_protocol.svg" alt="Ratatui TUI to Go Crawler NDJSON Protocol" width="100%">
+</p>
+
+> Diagram sources & raster exports: [`tui_protocol.dot`](docs/diagrams/tui_protocol.dot) · [`tui_protocol.svg`](docs/diagrams/tui_protocol.svg) · [`tui_protocol.png`](docs/diagrams/tui_protocol.png)
+
+### Running the TUI
+
+```bash
+# Build both the Go crawler and the Rust Ratatui TUI
+make build tui
+
+# Preview the dashboard immediately in animated offline demo mode
+./spidex-tui --demo
+
+# Launch a live crawl interactively (opens in-TUI configuration modal)
+./spidex-tui
+
+# Or pass spidex flags directly to start crawling immediately
+./spidex-tui -url https://example.edu/research -out ./papers -depth 4 -crawl-workers 12
+```
+
+### TUI Views & Keybindings
+
+| Key | Action |
+| --- | --- |
+| `1` / `2` / `3` or `Tab` | Switch between **Dashboard** (KPIs, sparklines, gauges, NIC table, live feed), **Downloads** (scrollable table), and **Logs & Session Info** |
+| `p` | Pause / Resume the running Go `spidex` engine in real time |
+| `+` / `=` | Dynamically scale `+4` download workers on the fly |
+| `n` | Open the in-TUI **New Crawl** configuration modal |
+| `j` / `k` or `↑` / `↓` | Scroll the Downloads table or Activity Log |
+| `?` / `Esc` | Toggle or dismiss help overlay / modal |
+| `q` / `Ctrl+C` | Send graceful `stop` command to `spidex`, flush logs, and restore terminal |
 
 ---
 
@@ -258,6 +305,8 @@ Run `./spidex` with no `-url` flag to enter the starting URL and output director
 | `-bloom-cap` | `2000000` | Expected URL capacity for Bloom filter sizing (~10 bits/item) |
 | `-max-goroutines` | `5000` | Goroutine watchdog limit |
 | `-v` | `false` | Verbose per-file download and auto-scaler logs |
+| `-json-stream` | `false` | Emit NDJSON telemetry/events on stdout and accept control commands (`pause`, `resume`, `scale +N`, `stop`) on stdin |
+| `-status-interval` | `4s` (`250ms` in `-json-stream`) | Telemetry status reporting interval |
 | `-version` | `false` | Print version, commit, build date, and Go runtime version |
 
 ---

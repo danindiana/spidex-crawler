@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,7 +43,7 @@ import (
 
 // Build metadata injected at compile time via -ldflags.
 var (
-	Version   = "1.0.0"
+	Version   = "1.1.0"
 	Commit    = "dev"
 	BuildDate = "unknown"
 )
@@ -103,6 +104,7 @@ type Config struct {
 	UserAgent        string
 	Verbose          bool
 	EnableLogs       bool
+	JSONStream       bool
 }
 
 // DefaultConfig returns a balanced, production-safe configuration.
@@ -1381,15 +1383,90 @@ type Spidex struct {
 	bgWg          sync.WaitGroup
 	nextIfaceIdx  atomic.Uint64
 
-	// Logging
+	// Logging & structured event streaming (for Ratatui TUI / external consumers)
 	visitedLog  *BufferedLog
 	downloadLog *BufferedLog
+	eventOut    io.Writer
+	eventMu     sync.Mutex
+	controlIn   io.Reader
+
+	// Pause/resume control
+	paused atomic.Bool
 
 	// Lifecycle
 	ctx          context.Context
 	cancel       context.CancelFunc
 	shutdownOnce sync.Once
 	metrics      Metrics
+}
+
+// StreamEvent is emitted as NDJSON on stdout when Config.JSONStream is true.
+type StreamEvent struct {
+	Type          string           `json:"type"`
+	Timestamp     string           `json:"ts"`
+	Version       string           `json:"version,omitempty"`
+	StartURL      string           `json:"start_url,omitempty"`
+	OutputDir     string           `json:"output_dir,omitempty"`
+	MaxDepth      int              `json:"max_depth,omitempty"`
+	CrawlWorkers  int              `json:"crawl_workers,omitempty"`
+	MaxDLWorkers  int              `json:"max_dl_workers,omitempty"`
+	BloomCap      uint64           `json:"bloom_cap,omitempty"`
+	BloomBytes    uint64           `json:"bloom_bytes,omitempty"`
+	Interfaces    []NICStatusEvent `json:"interfaces,omitempty"`
+	Status        *StatusSnapshot  `json:"status,omitempty"`
+	File          string           `json:"file,omitempty"`
+	URL           string           `json:"url,omitempty"`
+	Bytes         int64            `json:"bytes,omitempty"`
+	Delta         int              `json:"delta,omitempty"`
+	ActiveWorkers int64            `json:"active_workers,omitempty"`
+	Utilization   float64          `json:"utilization,omitempty"`
+	Message       string           `json:"message,omitempty"`
+}
+
+// NICStatusEvent reports per-interface metadata and queue fill level.
+type NICStatusEvent struct {
+	Name   string `json:"name"`
+	IP     string `json:"ip"`
+	Speed  string `json:"speed"`
+	Queued int    `json:"queued"`
+	Cap    int    `json:"cap"`
+}
+
+// StatusSnapshot holds a point-in-time telemetry snapshot for NDJSON streaming.
+type StatusSnapshot struct {
+	Paused          bool             `json:"paused"`
+	ElapsedMs       int64            `json:"elapsed_ms"`
+	PagesCrawled    int64            `json:"pages_crawled"`
+	LinksDiscovered int64            `json:"links_discovered"`
+	CrawlQueue      int              `json:"crawl_queue"`
+	CrawlQueueCap   int              `json:"crawl_queue_cap"`
+	DLQueue         int              `json:"dl_queue"`
+	DLQueueCap      int              `json:"dl_queue_cap"`
+	PriorityQueue   int              `json:"priority_queue"`
+	DLSuccess       int64            `json:"dl_success"`
+	DLDuplicates    int64            `json:"dl_duplicates"`
+	DLInvalid       int64            `json:"dl_invalid"`
+	DLFailed        int64            `json:"dl_failed"`
+	DLRetries       int64            `json:"dl_retries"`
+	HTTPErrors      int64            `json:"http_errors"`
+	BytesDownloaded int64            `json:"bytes_downloaded"`
+	Mbps            float64          `json:"mbps"`
+	PagesPerSec     float64          `json:"pages_per_sec"`
+	ActiveDLWorkers int64            `json:"active_dl_workers"`
+	PeakDLWorkers   int64            `json:"peak_dl_workers"`
+	Goroutines      int              `json:"goroutines"`
+	PeakGoroutines  int64            `json:"peak_goroutines"`
+	AllocBytes      uint64           `json:"alloc_bytes"`
+	FastPages       uint64           `json:"fast_pages"`
+	FastAvgUs       uint64           `json:"fast_avg_us"`
+	SlowPages       uint64           `json:"slow_pages"`
+	SlowAvgUs       uint64           `json:"slow_avg_us"`
+	FastPercent     float64          `json:"fast_percent"`
+	HLLEstimate     uint64           `json:"hll_estimate"`
+	BloomCount      uint64           `json:"bloom_count"`
+	DroppedPages    int64            `json:"dropped_pages"`
+	DroppedDLs      int64            `json:"dropped_dls"`
+	NICQueues       []NICStatusEvent `json:"nic_queues"`
 }
 
 // NewSpidex constructs and validates a new Spidex crawler instance.
@@ -1451,10 +1528,154 @@ func NewSpidex(cfg Config) (*Spidex, error) {
 				return &buf
 			},
 		},
-		metrics: Metrics{StartTime: time.Now()},
+		eventOut:  os.Stdout,
+		controlIn: os.Stdin,
+		metrics:   Metrics{StartTime: time.Now()},
 	}
 
 	return s, nil
+}
+
+// emitEvent writes a single NDJSON line when JSONStream mode is active.
+func (s *Spidex) emitEvent(ev StreamEvent) {
+	if !s.cfg.JSONStream || s.eventOut == nil {
+		return
+	}
+	ev.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	data, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	s.eventMu.Lock()
+	_, _ = s.eventOut.Write(append(data, '\n'))
+	s.eventMu.Unlock()
+}
+
+// snapshotStatus builds a point-in-time telemetry snapshot.
+func (s *Spidex) snapshotStatus() StatusSnapshot {
+	dlQueued, dlCap := s.totalDownloadQueueStatus()
+	elapsed := time.Since(s.metrics.StartTime)
+	sec := elapsed.Seconds()
+	pages := s.metrics.PagesCrawled.Load()
+	bytesDL := s.metrics.BytesDownloaded.Load()
+	var mbps, pps float64
+	if sec > 0 {
+		mbps = float64(bytesDL) * 8 / sec / 1024 / 1024
+		pps = float64(pages) / sec
+	}
+	tStats := s.tokenizer.Stats()
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+
+	ifaces := s.netMgr.Interfaces()
+	nicQueues := make([]NICStatusEvent, len(ifaces))
+	for i, nic := range ifaces {
+		qLen, qCap := 0, 0
+		if i < len(s.dlQueues) {
+			qLen = len(s.dlQueues[i])
+			qCap = cap(s.dlQueues[i])
+		}
+		nicQueues[i] = NICStatusEvent{
+			Name:   nic.Name,
+			IP:     nic.IP,
+			Speed:  nic.Speed,
+			Queued: qLen,
+			Cap:    qCap,
+		}
+	}
+
+	return StatusSnapshot{
+		Paused:          s.paused.Load(),
+		ElapsedMs:       elapsed.Milliseconds(),
+		PagesCrawled:    pages,
+		LinksDiscovered: s.metrics.LinksDiscovered.Load(),
+		CrawlQueue:      len(s.crawlQueue),
+		CrawlQueueCap:   cap(s.crawlQueue),
+		DLQueue:         dlQueued,
+		DLQueueCap:      dlCap,
+		PriorityQueue:   len(s.priorityQueue),
+		DLSuccess:       s.metrics.DLSuccess.Load(),
+		DLDuplicates:    s.metrics.DLDuplicates.Load(),
+		DLInvalid:       s.metrics.DLInvalid.Load(),
+		DLFailed:        s.metrics.DLFailed.Load(),
+		DLRetries:       s.metrics.DLRetries.Load(),
+		HTTPErrors:      s.metrics.HTTPErrors.Load(),
+		BytesDownloaded: bytesDL,
+		Mbps:            mbps,
+		PagesPerSec:     pps,
+		ActiveDLWorkers: s.metrics.ActiveDLWorkers.Load(),
+		PeakDLWorkers:   s.metrics.PeakDLWorkers.Load(),
+		Goroutines:      runtime.NumGoroutine(),
+		PeakGoroutines:  s.metrics.PeakGoroutines.Load(),
+		AllocBytes:      mem.Alloc,
+		FastPages:       tStats.FastPages,
+		FastAvgUs:       tStats.FastAvgUs,
+		SlowPages:       tStats.SlowPages,
+		SlowAvgUs:       tStats.SlowAvgUs,
+		FastPercent:     tStats.FastPercent,
+		HLLEstimate:     s.hll.Estimate(),
+		BloomCount:      s.bloom.Count(),
+		DroppedPages:    s.metrics.DroppedPages.Load(),
+		DroppedDLs:      s.metrics.DroppedDLs.Load(),
+		NICQueues:       nicQueues,
+	}
+}
+
+// waitIfPaused blocks while the crawler is paused, waking immediately on cancel or resume.
+func (s *Spidex) waitIfPaused() bool {
+	for s.paused.Load() {
+		if !s.sleepWithContext(s.ctx, 100*time.Millisecond) {
+			return false
+		}
+	}
+	return s.ctx.Err() == nil
+}
+
+// handleControlCommand processes a single control line (pause, resume, scale +N, stop).
+func (s *Spidex) handleControlCommand(line string) {
+	cmd := strings.TrimSpace(line)
+	if cmd == "" {
+		return
+	}
+	fields := strings.Fields(cmd)
+	switch strings.ToLower(fields[0]) {
+	case "pause":
+		s.paused.Store(true)
+		s.emitEvent(StreamEvent{Type: "control", Message: "paused"})
+	case "resume":
+		s.paused.Store(false)
+		s.emitEvent(StreamEvent{Type: "control", Message: "resumed"})
+	case "scale":
+		delta := 4
+		if len(fields) > 1 {
+			if n, err := strconv.Atoi(strings.TrimPrefix(fields[1], "+")); err == nil && n > 0 {
+				delta = n
+			}
+		}
+		added := s.spawnDownloadWorkers(delta)
+		s.emitEvent(StreamEvent{
+			Type:          "scale",
+			Delta:         added,
+			ActiveWorkers: s.metrics.ActiveDLWorkers.Load(),
+			Message:       fmt.Sprintf("manual scale +%d", added),
+		})
+	case "stop", "quit":
+		s.emitEvent(StreamEvent{Type: "control", Message: "stopping"})
+		s.Stop()
+	}
+}
+
+func (s *Spidex) controlListener() {
+	if s.controlIn == nil {
+		return
+	}
+	scanner := bufio.NewScanner(s.controlIn)
+	for scanner.Scan() {
+		if s.ctx.Err() != nil {
+			return
+		}
+		s.handleControlCommand(scanner.Text())
+	}
 }
 
 // Stop initiates an idempotent graceful shutdown.
@@ -1516,11 +1737,20 @@ func (s *Spidex) Run() error {
 		defer s.bgWg.Done()
 		select {
 		case sig := <-sigChan:
-			fmt.Printf("\n[!] Received %v — initiating graceful shutdown...\n", sig)
+			if !s.cfg.JSONStream {
+				fmt.Printf("\n[!] Received %v — initiating graceful shutdown...\n", sig)
+			} else {
+				s.emitEvent(StreamEvent{Type: "control", Message: fmt.Sprintf("signal %v", sig)})
+			}
 			s.Stop()
 		case <-s.ctx.Done():
 		}
 	}()
+
+	// Listen for interactive control commands over stdin when streaming NDJSON to a TUI.
+	if s.cfg.JSONStream {
+		go s.controlListener()
+	}
 
 	// Start background monitors (auto-scaler, goroutine watchdog, status reporter).
 	s.bgWg.Add(3)
@@ -1716,7 +1946,7 @@ func (s *Spidex) crawlWorker() {
 			drain()
 			return
 		case task := <-s.crawlQueue:
-			if s.ctx.Err() != nil {
+			if !s.waitIfPaused() {
 				s.crawlWorkWg.Done()
 				drain()
 				return
@@ -1947,7 +2177,7 @@ func (s *Spidex) downloadWorker(ifaceID, slot int) {
 			}
 		}
 
-		if s.ctx.Err() != nil {
+		if !s.waitIfPaused() {
 			s.clearPendingDL(task.URL)
 			s.dlWorkWg.Done()
 			return
@@ -1963,10 +2193,12 @@ func (s *Spidex) downloadWorker(ifaceID, slot int) {
 			s.dlWorkWg.Done()
 		case errors.Is(err, ErrDuplicateFile):
 			s.metrics.DLDuplicates.Add(1)
+			s.emitEvent(StreamEvent{Type: "duplicate", URL: task.URL})
 			s.markCompleteDL(task.URL)
 			s.dlWorkWg.Done()
 		case errors.Is(err, ErrInvalidPDF):
 			s.metrics.DLInvalid.Add(1)
+			s.emitEvent(StreamEvent{Type: "invalid", URL: task.URL})
 			s.clearPendingDL(task.URL)
 			s.dlWorkWg.Done()
 		default:
@@ -2163,7 +2395,14 @@ func (s *Spidex) streamAndFinalize(docURL string, header http.Header, expectedLe
 	}
 	cleanupTmp = false
 
-	if s.cfg.Verbose {
+	if s.cfg.JSONStream {
+		s.emitEvent(StreamEvent{
+			Type:  "download",
+			File:  filepath.Base(destPath),
+			URL:   docURL,
+			Bytes: written,
+		})
+	} else if s.cfg.Verbose {
 		fmt.Printf("[+] Saved %s (%s)\n", filepath.Base(destPath), formatBytes(written))
 	}
 	return written, nil
@@ -2232,9 +2471,18 @@ func (s *Spidex) autoScaler() {
 				if util > 0.9 {
 					add = 8
 				}
-				if added := s.spawnDownloadWorkers(add); added > 0 && s.cfg.Verbose {
-					fmt.Printf("[*] Auto-scaled +%d download workers (now %d, util %.1f%%)\n",
-						added, curWorkers+added, util*100)
+				if added := s.spawnDownloadWorkers(add); added > 0 {
+					if s.cfg.JSONStream {
+						s.emitEvent(StreamEvent{
+							Type:          "scale",
+							Delta:         added,
+							ActiveWorkers: int64(curWorkers + added),
+							Utilization:   util * 100,
+						})
+					} else if s.cfg.Verbose {
+						fmt.Printf("[*] Auto-scaled +%d download workers (now %d, util %.1f%%)\n",
+							added, curWorkers+added, util*100)
+					}
 				}
 			}
 		}
@@ -2285,33 +2533,50 @@ func (s *Spidex) statusReporter() {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			dlQueued, _ := s.totalDownloadQueueStatus()
-			elapsed := time.Since(s.metrics.StartTime).Seconds()
-			bytes := s.metrics.BytesDownloaded.Load()
-			mbps := 0.0
-			if elapsed > 0 {
-				mbps = float64(bytes) * 8 / elapsed / 1024 / 1024
+			snap := s.snapshotStatus()
+			if s.cfg.JSONStream {
+				s.emitEvent(StreamEvent{Type: "status", Status: &snap})
+				continue
 			}
-			tStats := s.tokenizer.Stats()
 			fmt.Printf("[STATUS] Pages:%d | CrawlQ:%d | DL:%d (Dup:%d Fail:%d Q:%d W:%d) | %.2f Mbps | Fast:%.0f%% | HLL:~%d | G:%d\n",
-				s.metrics.PagesCrawled.Load(),
-				len(s.crawlQueue),
-				s.metrics.DLSuccess.Load(),
-				s.metrics.DLDuplicates.Load(),
-				s.metrics.DLFailed.Load(),
-				dlQueued,
-				s.metrics.ActiveDLWorkers.Load(),
-				mbps,
-				tStats.FastPercent,
-				s.hll.Estimate(),
-				runtime.NumGoroutine(),
+				snap.PagesCrawled,
+				snap.CrawlQueue,
+				snap.DLSuccess,
+				snap.DLDuplicates,
+				snap.DLFailed,
+				snap.DLQueue,
+				snap.ActiveDLWorkers,
+				snap.Mbps,
+				snap.FastPercent,
+				snap.HLLEstimate,
+				snap.Goroutines,
 			)
 		}
 	}
 }
 
-// PrintBanner prints startup configuration summary.
+// PrintBanner prints startup configuration summary (or emits NDJSON banner event).
 func (s *Spidex) PrintBanner() {
+	if s.cfg.JSONStream {
+		ifaces := s.netMgr.Interfaces()
+		nics := make([]NICStatusEvent, len(ifaces))
+		for i, nic := range ifaces {
+			nics[i] = NICStatusEvent{Name: nic.Name, IP: nic.IP, Speed: nic.Speed}
+		}
+		s.emitEvent(StreamEvent{
+			Type:         "banner",
+			Version:      Version,
+			StartURL:     s.cfg.StartURL,
+			OutputDir:    s.cfg.OutputDir,
+			MaxDepth:     s.cfg.MaxDepth,
+			CrawlWorkers: s.cfg.CrawlWorkers,
+			MaxDLWorkers: s.cfg.MaxDLWorkers,
+			BloomCap:     s.cfg.BloomCapacity,
+			BloomBytes:   s.bloom.MemoryBytes(),
+			Interfaces:   nics,
+		})
+		return
+	}
 	fmt.Printf("=================================================================\n")
 	fmt.Printf(" SPIDEX v%s — Monolithic High-Throughput Go Web Crawler\n", Version)
 	fmt.Printf("=================================================================\n")
@@ -2335,6 +2600,11 @@ func (s *Spidex) PrintBanner() {
 
 // PrintSummary prints detailed final crawl, download, tokenizer, and resource statistics.
 func (s *Spidex) PrintSummary() {
+	if s.cfg.JSONStream {
+		snap := s.snapshotStatus()
+		s.emitEvent(StreamEvent{Type: "summary", Status: &snap})
+		return
+	}
 	elapsed := time.Since(s.metrics.StartTime)
 	pages := s.metrics.PagesCrawled.Load()
 	links := s.metrics.LinksDiscovered.Load()
@@ -2420,8 +2690,14 @@ func main() {
 	flag.IntVar(&cfg.MaxGoroutines, "max-goroutines", cfg.MaxGoroutines, "Goroutine watchdog safety limit")
 	flag.BoolVar(&cfg.EnableLogs, "logs", cfg.EnableLogs, "Write visited and download logs to -log-dir")
 	flag.BoolVar(&cfg.Verbose, "v", cfg.Verbose, "Verbose download and scaling output")
+	flag.BoolVar(&cfg.JSONStream, "json-stream", false, "Emit NDJSON telemetry/events on stdout and accept control commands on stdin (for Ratatui TUI)")
+	flag.DurationVar(&cfg.StatusInterval, "status-interval", cfg.StatusInterval, "Telemetry status reporting interval")
 	flag.BoolVar(&showVersion, "version", false, "Print version information and exit")
 	flag.Parse()
+
+	if cfg.JSONStream && cfg.StatusInterval == DefaultConfig().StatusInterval {
+		cfg.StatusInterval = 250 * time.Millisecond
+	}
 
 	if showVersion {
 		fmt.Printf("spidex %s (commit %s, built %s, %s)\n", Version, Commit, BuildDate, runtime.Version())

@@ -1,7 +1,9 @@
 # Binaries & release artifacts
 spidex
 spidex.exe
+spidex-tui
 dist/
+tui/target/
 
 # Runtime outputs
 downloads/
