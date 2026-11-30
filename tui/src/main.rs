@@ -1,7 +1,3 @@
-mod app;
-mod protocol;
-mod ui;
-
 use std::env;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -13,8 +9,9 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::DefaultTerminal;
 
-use crate::app::{ActiveTab, App, EventLevel, RunState};
-use crate::protocol::{BackendMsg, StreamEvent};
+use spidex_tui::app::{ActiveTab, App, EventLevel, RunState};
+use spidex_tui::protocol::{BackendMsg, StreamEvent};
+use spidex_tui::ui;
 
 struct SpidexProcess {
     child: Child,

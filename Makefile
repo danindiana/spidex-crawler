@@ -4,7 +4,7 @@ COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.Commit=$(COMMIT) -X main.BuildDate=$(BUILD_DATE)
 
-.PHONY: all build test race vet fmt tui tui-test diagrams release clean
+.PHONY: all build test race vet fmt tui tui-test diagrams screenshots release clean
 
 all: vet race build tui-test tui
 
@@ -36,6 +36,11 @@ diagrams:
 		dot -Tsvg "$$f" -o "$${f%.dot}.svg"; \
 		dot -Tpng -Gdpi=180 "$$f" -o "$${f%.dot}.png"; \
 	done
+
+screenshots:
+	cd tui && cargo run --example capture_frames -- /tmp/spidex_frames
+	python3 scripts/render_tui_media.py /tmp/spidex_frames/frames.json docs/screenshots
+	rm -rf /tmp/spidex_frames
 
 release:
 	mkdir -p dist

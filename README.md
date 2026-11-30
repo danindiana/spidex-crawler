@@ -136,6 +136,24 @@ SPIDEX includes a full-featured terminal dashboard in [`tui/`](tui/) built with 
 - **NDJSON Telemetry Stream (`stdout`)**: `spidex` emits 4 Hz structured JSON snapshots (`status`), startup metadata (`banner`), real-time document events (`download`, `duplicate`, `invalid`, `scale`, `control`), and a final `summary`.
 - **Live Control Channel (`stdin`)**: `spidex-tui` sends live commands (`pause`, `resume`, `scale +4`, `stop`) directly to the running Go engine without restarting the crawl.
 
+### Animated TUI Walkthrough
+
+<p align="center">
+  <img src="docs/screenshots/tui_demo.gif" alt="SPIDEX Ratatui TUI Live Walkthrough" width="100%">
+</p>
+
+### TUI Screenshot Gallery
+
+| Live Dashboard (KPIs, Sparklines, Gauges & Multi-NIC) | Downloaded Documents Table |
+| :---: | :---: |
+| <img src="docs/screenshots/tui_dashboard.png" alt="SPIDEX Dashboard" width="100%"> | <img src="docs/screenshots/tui_downloads.png" alt="SPIDEX Downloads Table" width="100%"> |
+
+| Activity Log & Session Controls | In-TUI New Crawl Launcher Modal |
+| :---: | :---: |
+| <img src="docs/screenshots/tui_logs.png" alt="SPIDEX Logs and Controls" width="100%"> | <img src="docs/screenshots/tui_launch_modal.png" alt="SPIDEX Launch Modal" width="100%"> |
+
+### TUI <-> Go Control & Telemetry Bridge
+
 <p align="center">
   <img src="docs/diagrams/tui_protocol.svg" alt="Ratatui TUI to Go Crawler NDJSON Protocol" width="100%">
 </p>
@@ -365,6 +383,9 @@ make release
 
 # Regenerate all Graphviz SVG and PNG diagrams in docs/diagrams/
 make diagrams
+
+# Regenerate Ratatui PNG screenshots and animated GIF in docs/screenshots/
+make screenshots
 ```
 
 ---

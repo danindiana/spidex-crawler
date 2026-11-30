@@ -93,7 +93,7 @@ fn render_header(f: &mut Frame, app: &App, area: Rect) {
     );
     f.render_widget(header_block, cols[0]);
 
-    let titles = ["1: Dashboard", "2: Downloads", "3: Logs & Info"]
+    let titles = ["1: Dashboard", "2: Downloads", "3: Logs"]
         .iter()
         .map(|t| Line::from(Span::styled(*t, Style::default().fg(TEXT))))
         .collect::<Vec<_>>();
@@ -115,7 +115,7 @@ fn render_dashboard(f: &mut Frame, app: &App, area: Rect) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(6), // KPI Cards
-            Constraint::Length(8), // Sparklines + Gauges
+            Constraint::Length(9), // Sparklines + 3 full 3-row Gauges
             Constraint::Min(6),    // NIC Table + Live Activity
         ])
         .split(area);
@@ -268,9 +268,9 @@ fn render_dashboard(f: &mut Frame, app: &App, area: Rect) {
     let gauges = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Ratio(1, 3),
-            Constraint::Ratio(1, 3),
-            Constraint::Ratio(1, 3),
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(3),
         ])
         .split(mid[1]);
 
@@ -525,8 +525,8 @@ fn render_launch_modal(f: &mut Frame, app: &App, area: Rect) {
     ];
 
     let mut lines = vec![
-        Line::from(Span::styled("Configure & Launch SPIDEX Crawl", Style::default().fg(CYAN).add_modifier(Modifier::BOLD))),
-        Line::from(Span::styled("Tab / ↑↓ to move fields · Enter to launch · Esc to cancel", Style::default().fg(MUTED))),
+        Line::from(Span::styled(" Configure & Launch SPIDEX Crawl", Style::default().fg(CYAN).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(" Tab / ↑↓ to move fields · Enter to launch · Esc to cancel", Style::default().fg(MUTED))),
         Line::from(""),
     ];
 
